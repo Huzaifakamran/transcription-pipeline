@@ -1,0 +1,8 @@
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+faster-whisper==1.2.1
+numpy==2.5.5
+
+# only needed with STORAGE_BACKEND=s3
+# boto3

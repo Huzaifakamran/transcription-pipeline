@@ -1,0 +1,9 @@
+[project]
+name = "audio-transcription-pipeline"
+version = "1.0.0"
+description = "FastAPI service that turns audio files into timestamped transcripts with Whisper"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
