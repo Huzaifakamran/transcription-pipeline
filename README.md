@@ -23,7 +23,9 @@ upload ──> validate ──> store original ──> queue job
 
 1. **Upload & validation** – the API checks the extension, the size (500 MB by default) and then runs `ffprobe` on the file, because the extension and MIME type are only what the client claims. Files that aren't audio are rejected with 422, and so is anything longer than 4 hours.
 2. **Normalisation** – every format is converted with ffmpeg to 16 kHz mono 16-bit WAV, which is what Whisper works on. After this step the rest of the pipeline doesn't care what format came in.
-3. **Language & model selection** – the language is detected from three samples (start, middle, end) that contain speech. English goes to the English-only Whisper model (`small.en`), which is more accurate than the multilingual model of the same size. Other languages go to the multilingual model. If detection isn't confident (mixed Urdu/English, for example) the language isn't forced and Whisper decides per chunk. The client can also pass `language=en` to skip detection.
+3. **Language & model selection** – the language is detected from three samples (start, middle, end) that contain speech. English goes to the English-only Whisper model (`small.en`), which is more accurate than the multilingual model of the same size. Other languages go to the multilingual model. If detection isn't confident (mixed Urdu/English, for example) the language isn't forced and it's detected again for each chunk. The client can also pass `language=en` to skip detection.
+
+   Spoken Urdu and Hindi sound almost the same, and Whisper often labels Urdu speech as Hindi and writes it in Devanagari script. So a detected `hi` is mapped to `ur` by default (`LANGUAGE_REMAP=hi:ur`, set it to `none` to turn this off). I found this testing with a real Urdu WhatsApp voice note: before the mapping it came back in Hindi script, after it in Urdu.
 4. **Chunking** – audio is split into chunks of at most 10 minutes. Whisper is more likely to hallucinate or start repeating itself on long inputs, and small chunks can be retried on their own. A hard cut every 10 minutes can land in the middle of a word, so each cut is pulled back to the middle of the longest pause in the 30 seconds before the limit (ffmpeg `silencedetect`). The WAV is split by copying samples, so the boundaries are exact.
 5. **Queue & retries** – each chunk is a row in a SQLite-backed queue. Worker threads claim rows in a transaction, so two workers never take the same chunk. A failed chunk is retried with exponential backoff (5 s, 10 s, ...) up to 3 attempts. If it still fails, the chunk and job are marked `failed` with the error, the other chunks still finish, and `POST /transcriptions/{id}/retry` re-runs only the failed chunk. Claimed rows have a lease, so if a worker crashes its chunk is picked up again.
 6. **Timestamps & merge** – Whisper's segment timestamps are relative to the chunk, so the chunk's start offset is added to put them back on the original timeline. When the last chunk finishes, the segments are joined in chunk order into the final transcript.
@@ -44,7 +46,7 @@ uvicorn app.main:app --port 8000
 
 Interactive API docs: http://localhost:8000/docs
 
-The Whisper models are downloaded on first use. With the defaults that's `base` (detection) and `small.en` / `small` (transcription). Bigger models are more accurate but slower, so for a quick try on a CPU set `ENGLISH_MODEL=base.en`. On a GPU, set `WHISPER_DEVICE=cuda` and use `large-v3` for the multilingual model.
+The Whisper models are downloaded on first use. With the defaults that's `base` (detection) and `small.en` / `small` (transcription). Bigger models are more accurate but slower, so for a quick try on a CPU set `ENGLISH_MODEL=base.en`. Urdu needs a bigger model than English for good results: `small` gets the gist, but `MULTILINGUAL_MODEL=medium` or `large-v3` (best on a GPU, `WHISPER_DEVICE=cuda`) is noticeably better.
 
 With Docker:
 
@@ -108,6 +110,7 @@ All settings are in `app/config.py` and can be overridden with environment varia
 | `MAX_ATTEMPTS` / `RETRY_BASE_DELAY` | 3 / 5 s | Retry policy, delay doubles each attempt |
 | `MAX_ACTIVE_JOBS` | 100 | Above this, uploads get 503 |
 | `ENGLISH_MODEL` / `MULTILINGUAL_MODEL` / `DETECTION_MODEL` | small.en / small / base | Whisper model names |
+| `LANGUAGE_REMAP` | hi:ur | Map detected languages, `none` to disable |
 | `WHISPER_DEVICE` / `WHISPER_COMPUTE_TYPE` | auto / int8 | `cuda` + `float16` on GPU |
 | `STORAGE_BACKEND` | local | `s3` with `S3_BUCKET` (needs `pip install boto3`) |
 | `RETENTION_HOURS` | 72 | When original uploads are deleted (0 = keep) |

@@ -37,6 +37,10 @@ class Settings:
     multilingual_model: str = "small"
     detection_model: str = "base"
     language_min_probability: float = 0.7
+    # Spoken Urdu and Hindi are close to the same language, and Whisper often
+    # labels Urdu speech as "hi" and writes it in Devanagari. Detected
+    # languages are mapped through this list ("from:to,from:to").
+    language_remap: str = "hi:ur"
     whisper_device: str = "auto"
     whisper_compute_type: str = "int8"
 
@@ -49,6 +53,11 @@ class Settings:
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def language_remap_map(self) -> dict[str, str]:
+        pairs = (p.split(":", 1) for p in self.language_remap.split(",") if ":" in p)
+        return {src.strip().lower(): dst.strip().lower() for src, dst in pairs if src.strip() and dst.strip()}
 
     @property
     def db_path(self) -> Path:

@@ -1,6 +1,6 @@
 from app.config import Settings
 from app.formats import timestamp, to_srt, to_vtt
-from app.transcriber import LanguageGuess, Segment, choose_model, sample_offsets
+from app.transcriber import LanguageGuess, Segment, choose_model, combine_language_probs, sample_offsets
 from app.worker import shift_segments
 
 S = Settings(english_model="small.en", multilingual_model="large-v3", language_min_probability=0.7)
@@ -24,6 +24,27 @@ def test_unsure_or_mixed_language_is_left_to_whisper():
 def test_requested_language_skips_detection():
     assert choose_model(S, "en", None).model == "small.en"
     assert choose_model(S, "hi", None).language == "hi"
+
+
+def test_urdu_detected_as_hindi_is_mapped_back_to_urdu():
+    # roughly what Whisper returns for an Urdu voice note
+    clips = [[("hi", 0.62), ("ur", 0.30), ("en", 0.05)], [("hi", 0.55), ("ur", 0.38), ("en", 0.04)]]
+    guess = combine_language_probs(clips, {"hi": "ur"})
+    assert guess.language == "ur"
+    assert guess.probability > 0.9
+    choice = choose_model(S, None, guess)
+    assert (choice.model, choice.language) == ("large-v3", "ur")
+
+
+def test_remap_can_be_turned_off():
+    clips = [[("hi", 0.62), ("ur", 0.30)]]
+    assert combine_language_probs(clips, {}).language == "hi"
+    assert Settings(language_remap="none").language_remap_map == {}
+    assert Settings(language_remap="hi:ur, pa:ur").language_remap_map == {"hi": "ur", "pa": "ur"}
+
+
+def test_no_speech_means_unknown_language():
+    assert combine_language_probs([], {"hi": "ur"}) == LanguageGuess("unknown", 0.0)
 
 
 def test_sample_offsets():

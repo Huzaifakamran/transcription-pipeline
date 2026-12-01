@@ -61,6 +61,20 @@ def choose_model(settings: Settings, requested: str | None, guess: LanguageGuess
     return ModelChoice(settings.multilingual_model, None)
 
 
+def combine_language_probs(prob_lists: list[list[tuple[str, float]]], remap: dict[str, str]) -> LanguageGuess:
+    """Average the per-clip language probabilities. Remapped languages are
+    added together first, so with hi->ur a clip scored hi 0.6 / ur 0.3
+    counts as ur 0.9."""
+    if not prob_lists:
+        return LanguageGuess("unknown", 0.0)
+    totals: dict[str, float] = defaultdict(float)
+    for probs in prob_lists:
+        for lang, p in probs:
+            totals[remap.get(lang, lang)] += p
+    language = max(totals, key=totals.get)
+    return LanguageGuess(language, min(totals[language] / len(prob_lists), 1.0))
+
+
 def sample_offsets(duration: float, clip: float = DETECTION_CLIP_SECONDS, samples: int = DETECTION_SAMPLES) -> list[float]:
     """Where to listen for language detection: start, middle and end, so a
     long intro in one language doesn't decide it for the whole file."""
@@ -100,8 +114,7 @@ class WhisperTranscriber:
         from faster_whisper.vad import get_speech_timestamps
 
         model = self._load(self.settings.detection_model)
-        totals: dict[str, float] = defaultdict(float)
-        used = 0
+        prob_lists = []
         for offset in sample_offsets(wav_duration(wav_path)):
             clip = read_samples(wav_path, offset, DETECTION_CLIP_SECONDS)
             # Whisper still "detects" a language on silence (usually nonsense),
@@ -109,19 +122,19 @@ class WhisperTranscriber:
             if not get_speech_timestamps(clip):
                 continue
             _, _, probs = model.detect_language(audio=clip, vad_filter=True)
-            for lang, p in probs:
-                totals[lang] += p
-            used += 1
-
-        if not used:
-            return LanguageGuess("unknown", 0.0)
-        language = max(totals, key=totals.get)
-        return LanguageGuess(language, totals[language] / used)
+            prob_lists.append(probs)
+        return combine_language_probs(prob_lists, self.settings.language_remap_map)
 
     def transcribe(self, wav_path: Path, model: str, language: str | None) -> list[Segment]:
         whisper = self._load(model)
+        samples = read_samples(wav_path)
+        if language is None:
+            # Language wasn't certain for the whole file, so decide per chunk.
+            # Done here rather than inside Whisper so the remap (hi -> ur) applies.
+            detected, _, _ = whisper.detect_language(audio=samples, vad_filter=True)
+            language = self.settings.language_remap_map.get(detected, detected)
         segments, _ = whisper.transcribe(
-            read_samples(wav_path),
+            samples,
             language=language,
             beam_size=5,
             vad_filter=True,  # skip silence/music, a common cause of made-up text
